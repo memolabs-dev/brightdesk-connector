@@ -12,7 +12,7 @@ const BASE = `http://localhost:${PORT}`;
 let httpServer, ctx;
 
 before(async () => {
-  ctx = createApp({ publicUrl: BASE, key: 'test-key-0123456789abcdef0123456789abcdef' });
+  ctx = createApp({ publicUrl: BASE, key: 'test-key-0123456789abcdef0123456789abcdef' }); // gitleaks:allow (fake test key)
   await new Promise((r) => { httpServer = ctx.app.listen(PORT, '127.0.0.1', r); });
 });
 after(() => httpServer.close());
@@ -154,12 +154,12 @@ test('a request_id reused for another invoice is refused, and paid invoices are 
 
 test('a restart keeps the registration and the sign-in (same key)', async () => {
   const lea = await signIn('lea');
-  const restarted = createApp({ publicUrl: BASE, key: 'test-key-0123456789abcdef0123456789abcdef' });
+  const restarted = createApp({ publicUrl: BASE, key: 'test-key-0123456789abcdef0123456789abcdef' }); // gitleaks:allow (fake test key)
   const client = await restarted.provider.clientsStore.getClient(lea.clientId);
   assert.ok(client, 'the client_id is still known');
   const info = await restarted.provider.verifyAccessToken(lea.token);
   assert.equal(info.extra.userId, 'lea');
-  const otherKey = createApp({ publicUrl: BASE, key: 'another-key-0123456789abcdef0123456789abcd' });
+  const otherKey = createApp({ publicUrl: BASE, key: 'another-key-0123456789abcdef0123456789abcd' }); // gitleaks:allow (fake test key)
   await assert.rejects(otherKey.provider.verifyAccessToken(lea.token));
   assert.equal(await otherKey.provider.clientsStore.getClient(lea.clientId), undefined);
   await lea.close();
