@@ -8,12 +8,19 @@ import { USERS } from './data.js';
 
 const ACCESS_TTL_S = 3600;
 const CODE_TTL_MS = 5 * 60000;
+const MAX_ENTRIES = 2000; // the demo keeps everything in memory, so every map is capped
+
+// Insert into a Map and drop the oldest entries beyond the cap.
+function capSet(map, key, value) {
+  map.set(key, value);
+  while (map.size > MAX_ENTRIES) map.delete(map.keys().next().value);
+}
 
 class ClientsStore {
   constructor() { this.clients = new Map(); }
   async getClient(id) { return this.clients.get(id); }
   // Dynamic client registration: what Claude calls "Register automatically".
-  async registerClient(client) { this.clients.set(client.client_id, client); return client; }
+  async registerClient(client) { capSet(this.clients, client.client_id, client); return client; }
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -32,7 +39,7 @@ export class BrightdeskAuthProvider {
   async authorize(client, params, res) {
     if (!client.redirect_uris.includes(params.redirectUri)) throw new InvalidRequestError('Unregistered redirect_uri');
     const loginId = randomUUID();
-    this.pending.set(loginId, { client, params, createdAt: Date.now() });
+    capSet(this.pending, loginId, { client, params, createdAt: Date.now() });
     res.status(200).type('html').send(loginPage(loginId, client.client_name));
   }
 
@@ -42,7 +49,7 @@ export class BrightdeskAuthProvider {
     this.pending.delete(loginId);
     if (!p || Date.now() - p.createdAt > CODE_TTL_MS || !USERS[userId]) return null;
     const code = randomUUID();
-    this.codes.set(code, { ...p, userId, createdAt: Date.now() });
+    capSet(this.codes, code, { ...p, userId, createdAt: Date.now() });
     const target = new URL(p.params.redirectUri);
     target.searchParams.set('code', code);
     if (p.params.state !== undefined) target.searchParams.set('state', p.params.state);
@@ -77,8 +84,8 @@ export class BrightdeskAuthProvider {
   issue(clientId, userId, scopes, resource) {
     const access = randomUUID();
     const refresh = randomUUID();
-    this.tokens.set(access, { clientId, userId, scopes, resource, expiresAt: Math.floor(Date.now() / 1000) + ACCESS_TTL_S });
-    this.refresh.set(refresh, { clientId, userId, scopes, resource });
+    capSet(this.tokens, access, { clientId, userId, scopes, resource, expiresAt: Math.floor(Date.now() / 1000) + ACCESS_TTL_S });
+    capSet(this.refresh, refresh, { clientId, userId, scopes, resource });
     return { access_token: access, token_type: 'bearer', expires_in: ACCESS_TTL_S, refresh_token: refresh, scope: scopes.join(' ') };
   }
 

@@ -45,6 +45,7 @@ async function signIn(userId) {
   assert.ok(tok.access_token, JSON.stringify(tok));
   const client = new Client({ name: 'test', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tok.access_token}` } } }));
+  client.store = () => ctx.storeFor(reg.client_id);
   return client;
 }
 
@@ -88,11 +89,11 @@ test('reminders go out only from a preview, once, and only by the person who saw
   const sam = await signIn('sam');
   const blind = await lea.callTool({ name: 'send_reminders', arguments: { draft_id: 'made-up' } });
   assert.equal(blind.isError, true);
-  assert.equal(ctx.store.sentReminders.length, 0);
+  assert.equal(lea.store().sentReminders.length, 0);
 
   const preview = await lea.callTool({ name: 'prepare_reminders', arguments: {} });
   assert.equal(preview.structuredContent.reminders.length, 2);
-  assert.equal(ctx.store.sentReminders.length, 0, 'a preview sends nothing');
+  assert.equal(lea.store().sentReminders.length, 0, 'a preview sends nothing');
   const draft = preview.structuredContent.draft_id;
 
   const stolen = await sam.callTool({ name: 'send_reminders', arguments: { draft_id: draft } });
@@ -102,7 +103,7 @@ test('reminders go out only from a preview, once, and only by the person who saw
   assert.equal(sent.structuredContent.sent.length, 2);
   const again = await lea.callTool({ name: 'send_reminders', arguments: { draft_id: draft } });
   assert.equal(again.isError, true);
-  assert.equal(ctx.store.sentReminders.length, 2, 'a retry sends nothing more');
+  assert.equal(lea.store().sentReminders.length, 2, 'a retry sends nothing more');
   await lea.close(); await sam.close();
 });
 
@@ -114,8 +115,17 @@ test('a retried payment with the same request_id is recorded once', async () => 
   assert.equal(first.structuredContent.duplicate, false);
   assert.equal(retry.structuredContent.duplicate, true);
   assert.equal(retry.structuredContent.receipt, first.structuredContent.receipt);
-  assert.equal(ctx.store.charges.length, 1);
+  assert.equal(lea.store().charges.length, 1);
   const outside = await lea.callTool({ name: 'record_payment', arguments: { invoice_id: 'INV-2026-124', request_id: 'pay-other-1' } });
   assert.equal(outside.isError, true, 'Nomad Cafe is not on her projects');
   await lea.close();
+});
+
+test('two connections never share data', async () => {
+  const a = await signIn('lea');
+  const b = await signIn('lea');
+  await a.callTool({ name: 'record_payment', arguments: { invoice_id: 'INV-2026-121', request_id: 'pay-isolation-1' } });
+  const seenByB = await b.callTool({ name: 'list_overdue_invoices', arguments: {} });
+  assert.ok(seenByB.structuredContent.invoices.some((i) => i.id === 'INV-2026-121'), 'the other visitor still sees it unpaid');
+  await a.close(); await b.close();
 });

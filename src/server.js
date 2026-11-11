@@ -10,13 +10,25 @@ import { BrightdeskAuthProvider } from './auth.js';
 import { registerTools } from './tools.js';
 import { freshStore } from './data.js';
 
+// Each connection (one OAuth client registration) gets its own fresh copy of the sample data,
+// so two prospects trying the demo never see each other's actions. Oldest copies are dropped first.
+const MAX_WORKSPACES = 200;
+
 export function createApp({ publicUrl }) {
   const base = new URL(publicUrl);
   const mcpUrl = new URL('/mcp', base);
-  const store = freshStore();
+  const workspaces = new Map();
+  const storeFor = (clientId) => {
+    let s = workspaces.get(clientId);
+    if (s) { workspaces.delete(clientId); workspaces.set(clientId, s); return s; }
+    s = freshStore();
+    workspaces.set(clientId, s);
+    while (workspaces.size > MAX_WORKSPACES) workspaces.delete(workspaces.keys().next().value);
+    return s;
+  };
   const provider = new BrightdeskAuthProvider(mcpUrl);
 
-  // Behind a tunnel the Host header is the public hostname, so allow it alongside localhost.
+  // Behind Traefik the Host header is the public hostname, so allow it alongside localhost.
   const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts: [base.hostname, 'localhost', '127.0.0.1'] });
   app.set('trust proxy', 1);
 
@@ -46,7 +58,7 @@ export function createApp({ publicUrl }) {
 
   app.post('/mcp', auth, async (req, res) => {
     const server = new McpServer({ name: 'brightdesk', title: 'Brightdesk', version: '0.1.0' });
-    registerTools(server, store);
+    registerTools(server, storeFor(req.auth.clientId));
     try {
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on('close', () => { transport.close(); server.close(); });
@@ -61,12 +73,13 @@ export function createApp({ publicUrl }) {
   app.get('/mcp', notAllowed);
   app.delete('/mcp', notAllowed);
 
-  return { app, store, provider, mcpUrl };
+  return { app, storeFor, provider, mcpUrl };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.PORT || 8787);
+  const host = process.env.HOST || '127.0.0.1';
   const publicUrl = process.env.PUBLIC_URL || `http://localhost:${port}`;
   const { app, mcpUrl } = createApp({ publicUrl });
-  app.listen(port, '127.0.0.1', () => console.log(`Brightdesk connector on http://127.0.0.1:${port}, public MCP URL ${mcpUrl.href}`));
+  app.listen(port, host, () => console.log(`Brightdesk connector on http://${host}:${port}, public MCP URL ${mcpUrl.href}`));
 }
