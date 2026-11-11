@@ -1,21 +1,66 @@
 // A small OAuth 2.1 authorization server for the demo, built on the MCP SDK's OAuthServerProvider
 // interface and modelled on its demoInMemoryOAuthProvider example. Each person signs in as
 // themselves, and every token is tied to that person, so tools act with their permissions only.
-// Demo limits: tokens live in memory, and the sign-in page offers two sample accounts, no passwords.
-import { randomUUID } from 'node:crypto';
+//
+// Client registrations and tokens are signed with a server key instead of being kept in memory.
+// Claude keeps the client_id it registered for a connector, so a registration that vanished on a
+// restart would break the connector for good ("server configuration issue"). Signed, they survive
+// restarts and redeploys. Only short-lived sign-in state (5 minutes) stays in memory.
+import { randomUUID, randomBytes, createHmac, createHash, timingSafeEqual } from 'node:crypto';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { InvalidGrantError, InvalidTokenError, InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { USERS } from './data.js';
 
 const ACCESS_TTL_S = 3600;
+const REFRESH_TTL_S = 30 * 86400;
 const CODE_TTL_MS = 5 * 60000;
-const MAX_ENTRIES = 2000; // the demo keeps everything in memory, so every map is capped
-const MAX_CLIENTS = 300;
+const MAX_ENTRIES = 2000; // what still lives in memory is capped
 
 // Insert into a Map and drop the oldest entries beyond the cap.
 function capSet(map, key, value, cap = MAX_ENTRIES) {
   map.set(key, value);
   while (map.size > cap) map.delete(map.keys().next().value);
 }
+
+// The signing key: BRIGHTDESK_KEY_FILE, else a .key file at the app root (never pushed: deploy/push.sh
+// skips dot files), else a random key for this run only.
+function loadKey() {
+  const fallback = fileURLToPath(new URL('../.key', import.meta.url));
+  const file = process.env.BRIGHTDESK_KEY_FILE || (existsSync(fallback) ? fallback : null);
+  if (file) {
+    const key = readFileSync(file, 'utf8').trim();
+    if (key.length < 32) throw new Error(`${file} must hold at least 32 characters`);
+    return key;
+  }
+  console.warn('BRIGHTDESK_KEY_FILE not set: using a random key, sign-ins will not survive a restart');
+  return randomBytes(32).toString('hex');
+}
+
+const b64 = (s) => Buffer.from(s).toString('base64url');
+const unb64 = (s) => Buffer.from(s, 'base64url').toString('utf8');
+
+function makeSigner(key) {
+  const mac = (kind, payload) => createHmac('sha256', key).update(`${kind}.${payload}`).digest('base64url');
+  return {
+    sign(kind, obj) {
+      const payload = b64(JSON.stringify(obj));
+      return `${kind}.${payload}.${mac(kind, payload)}`;
+    },
+    open(kind, token) {
+      const parts = String(token).split('.');
+      if (parts.length !== 3 || parts[0] !== kind) return null;
+      const expected = Buffer.from(mac(kind, parts[1]));
+      const given = Buffer.from(parts[2]);
+      if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
+      try { return JSON.parse(unb64(parts[1])); } catch { return null; }
+    },
+    secretFor(clientId) { return createHmac('sha256', key).update(`secret.${clientId}`).digest('hex'); },
+  };
+}
+
+// Short, stable name for a client, used in tokens and to pick the visitor's workspace.
+export const clientRef = (clientId) => createHash('sha256').update(clientId).digest('base64url').slice(0, 22);
 
 // Only the assistants' own callbacks, and loopback for local tools (MCP Inspector, Claude Code).
 // Anything else would turn this domain into an open redirector.
@@ -33,31 +78,45 @@ function allowedRedirect(uri) {
   return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
 }
 
-class ClientsStore {
-  constructor() { this.clients = new Map(); }
-  async getClient(id) { return this.clients.get(id); }
-  // Dynamic client registration: what Claude calls "Register automatically".
+// Dynamic client registration ("Register automatically" in Claude). Nothing is stored:
+// the client_id carries the registered metadata, signed, and the secret is derived from it.
+const KEPT = ['redirect_uris', 'client_name', 'token_endpoint_auth_method', 'grant_types', 'response_types', 'scope'];
+class SignedClientsStore {
+  constructor(signer) { this.signer = signer; }
+  async getClient(id) {
+    const meta = this.signer.open('c', id);
+    if (!meta) return undefined;
+    const client = { ...meta.m, client_id: id, client_id_issued_at: meta.iat };
+    if (meta.m.token_endpoint_auth_method !== 'none') {
+      client.client_secret = this.signer.secretFor(id);
+      client.client_secret_expires_at = 0;
+    }
+    return client;
+  }
   async registerClient(client) {
     const uris = client.redirect_uris || [];
     if (!uris.length || uris.length > 5 || !uris.every(allowedRedirect)) {
       throw new InvalidClientMetadataError('redirect_uris must be the ChatGPT or Claude callback, or a loopback address');
     }
-    const kept = { ...client, client_name: client.client_name ? String(client.client_name).slice(0, 100) : undefined };
-    capSet(this.clients, kept.client_id, kept, MAX_CLIENTS);
-    return kept;
+    const m = {};
+    for (const k of KEPT) if (client[k] !== undefined) m[k] = client[k];
+    if (m.client_name) m.client_name = String(m.client_name).slice(0, 100);
+    // n makes every registration distinct, so each connection still gets its own workspace.
+    const id = this.signer.sign('c', { m, iat: client.client_id_issued_at || Math.floor(Date.now() / 1000), n: randomUUID() });
+    return this.getClient(id);
   }
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 export class BrightdeskAuthProvider {
-  constructor(resourceUrl) {
+  constructor(resourceUrl, key = loadKey()) {
     this.resourceUrl = resourceUrl;
-    this.clientsStore = new ClientsStore();
+    this.signer = makeSigner(key);
+    this.clientsStore = new SignedClientsStore(this.signer);
     this.pending = new Map(); // loginId -> { client, params, createdAt }
     this.codes = new Map(); // code -> { client, params, userId, createdAt }
-    this.tokens = new Map(); // access token -> { clientId, userId, scopes, expiresAt, resource }
-    this.refresh = new Map(); // refresh token -> { clientId, userId, scopes, resource }
+    this.usedRefresh = new Map(); // refresh token ids already exchanged, so each one works once
   }
 
   // Step 1: the assistant sends the person here. We show the Brightdesk sign-in page.
@@ -96,34 +155,30 @@ export class BrightdeskAuthProvider {
     if (c.params.resource && String(c.params.resource).replace(/\/$/, '') !== String(this.resourceUrl).replace(/\/$/, '')) {
       throw new InvalidGrantError('Code was issued for another resource');
     }
-    return this.issue(client.client_id, c.userId, c.params.scopes || [], this.resourceUrl);
+    return this.issue(clientRef(client.client_id), c.userId, c.params.scopes || []);
   }
 
   async exchangeRefreshToken(client, refreshToken) {
-    const r = this.refresh.get(refreshToken);
-    if (!r || r.clientId !== client.client_id) throw new InvalidGrantError('Invalid refresh token');
-    this.refresh.delete(refreshToken); // rotate
-    return this.issue(r.clientId, r.userId, r.scopes, r.resource);
+    const r = this.signer.open('r', refreshToken);
+    if (!r || r.c !== clientRef(client.client_id) || r.exp < Date.now() / 1000) throw new InvalidGrantError('Invalid refresh token');
+    if (this.usedRefresh.has(r.j)) throw new InvalidGrantError('Refresh token already used');
+    capSet(this.usedRefresh, r.j, true); // rotate (best effort: forgotten on restart, the token still expires)
+    return this.issue(r.c, r.u, r.s);
   }
 
-  issue(clientId, userId, scopes, resource) {
-    const access = randomUUID();
-    const refresh = randomUUID();
-    capSet(this.tokens, access, { clientId, userId, scopes, resource, expiresAt: Math.floor(Date.now() / 1000) + ACCESS_TTL_S });
-    capSet(this.refresh, refresh, { clientId, userId, scopes, resource });
+  issue(ref, userId, scopes) {
+    const now = Math.floor(Date.now() / 1000);
+    const access = this.signer.sign('a', { c: ref, u: userId, s: scopes, exp: now + ACCESS_TTL_S });
+    const refresh = this.signer.sign('r', { c: ref, u: userId, s: scopes, exp: now + REFRESH_TTL_S, j: randomUUID() });
     return { access_token: access, token_type: 'bearer', expires_in: ACCESS_TTL_S, refresh_token: refresh, scope: scopes.join(' ') };
   }
 
   async verifyAccessToken(token) {
-    const t = this.tokens.get(token);
-    if (!t || t.expiresAt < Date.now() / 1000) throw new InvalidTokenError('Invalid or expired token');
+    const t = this.signer.open('a', token);
+    if (!t || t.exp < Date.now() / 1000 || !USERS[t.u]) throw new InvalidTokenError('Invalid or expired token');
     // extra.userId travels with every tool call, so a tool always knows who is asking.
-    return { token, clientId: t.clientId, scopes: t.scopes, expiresAt: t.expiresAt, resource: t.resource, extra: { userId: t.userId } };
-  }
-
-  async revokeToken(_client, { token }) {
-    this.tokens.delete(token);
-    this.refresh.delete(token);
+    // Every token is minted for this server's /mcp only, so its resource is that URL.
+    return { token, clientId: t.c, scopes: t.s, expiresAt: t.exp, resource: this.resourceUrl, extra: { userId: t.u } };
   }
 }
 

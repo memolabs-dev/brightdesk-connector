@@ -5,13 +5,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createApp } from '../src/server.js';
+import { clientRef } from '../src/auth.js';
 
 const PORT = 8799;
 const BASE = `http://localhost:${PORT}`;
 let httpServer, ctx;
 
 before(async () => {
-  ctx = createApp({ publicUrl: BASE });
+  ctx = createApp({ publicUrl: BASE, key: 'test-key-0123456789abcdef0123456789abcdef' });
   await new Promise((r) => { httpServer = ctx.app.listen(PORT, '127.0.0.1', r); });
 });
 after(() => httpServer.close());
@@ -45,7 +46,9 @@ async function signIn(userId) {
   assert.ok(tok.access_token, JSON.stringify(tok));
   const client = new Client({ name: 'test', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tok.access_token}` } } }));
-  client.store = () => ctx.storeFor(reg.client_id);
+  client.store = () => ctx.storeFor(clientRef(reg.client_id));
+  client.token = tok.access_token;
+  client.clientId = reg.client_id;
   return client;
 }
 
@@ -146,5 +149,18 @@ test('a request_id reused for another invoice is refused, and paid invoices are 
   assert.equal(reused.isError, true);
   const sent = await lea.callTool({ name: 'send_reminders', arguments: { draft_id: preview.structuredContent.draft_id } });
   assert.deepEqual(sent.structuredContent.sent.map((s) => s.invoiceId), ['INV-2026-121'], 'Martin & Co paid after the preview');
+  await lea.close();
+});
+
+test('a restart keeps the registration and the sign-in (same key)', async () => {
+  const lea = await signIn('lea');
+  const restarted = createApp({ publicUrl: BASE, key: 'test-key-0123456789abcdef0123456789abcdef' });
+  const client = await restarted.provider.clientsStore.getClient(lea.clientId);
+  assert.ok(client, 'the client_id is still known');
+  const info = await restarted.provider.verifyAccessToken(lea.token);
+  assert.equal(info.extra.userId, 'lea');
+  const otherKey = createApp({ publicUrl: BASE, key: 'another-key-0123456789abcdef0123456789abcd' });
+  await assert.rejects(otherKey.provider.verifyAccessToken(lea.token));
+  assert.equal(await otherKey.provider.clientsStore.getClient(lea.clientId), undefined);
   await lea.close();
 });

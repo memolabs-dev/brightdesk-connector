@@ -14,7 +14,7 @@ import { freshStore } from './data.js';
 // so two prospects trying the demo never see each other's actions. Oldest copies are dropped first.
 const MAX_WORKSPACES = 200;
 
-export function createApp({ publicUrl }) {
+export function createApp({ publicUrl, key }) {
   const base = new URL(publicUrl);
   const mcpUrl = new URL('/mcp', base);
   const workspaces = new Map();
@@ -26,7 +26,7 @@ export function createApp({ publicUrl }) {
     while (workspaces.size > MAX_WORKSPACES) workspaces.delete(workspaces.keys().next().value);
     return s;
   };
-  const provider = new BrightdeskAuthProvider(mcpUrl);
+  const provider = new BrightdeskAuthProvider(mcpUrl, key);
 
   // Behind Traefik the Host header is the public hostname, so allow it alongside localhost.
   const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts: [base.hostname, 'localhost', '127.0.0.1'] });
