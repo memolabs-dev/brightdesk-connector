@@ -1,0 +1,3 @@
+# Fake keys used only by the tests, not secrets.
+223daeed82ec70bf138ace7772bd9ff32a5aadc1:test/connector.test.js:generic-api-key:15
+223daeed82ec70bf138ace7772bd9ff32a5aadc1:test/connector.test.js:generic-api-key:157
