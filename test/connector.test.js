@@ -129,3 +129,22 @@ test('two connections never share data', async () => {
   assert.ok(seenByB.structuredContent.invoices.some((i) => i.id === 'INV-2026-121'), 'the other visitor still sees it unpaid');
   await a.close(); await b.close();
 });
+
+test('registration refuses any callback that is not ChatGPT, Claude or loopback', async () => {
+  const reg = (uri) => fetch(`${BASE}/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'x', redirect_uris: [uri], token_endpoint_auth_method: 'none' }) });
+  assert.equal((await reg('https://evil.example/cb')).status, 400);
+  assert.equal((await reg('https://claude.ai.evil.example/api/mcp/auth_callback')).status, 400);
+  assert.equal((await reg('https://claude.ai/api/mcp/auth_callback')).status, 201);
+  assert.equal((await reg('https://chatgpt.com/connector/oauth/abc123')).status, 201);
+});
+
+test('a request_id reused for another invoice is refused, and paid invoices are not chased', async () => {
+  const lea = await signIn('lea');
+  const preview = await lea.callTool({ name: 'prepare_reminders', arguments: {} });
+  await lea.callTool({ name: 'record_payment', arguments: { invoice_id: 'INV-2026-118', request_id: 'pay-reuse-01' } });
+  const reused = await lea.callTool({ name: 'record_payment', arguments: { invoice_id: 'INV-2026-121', request_id: 'pay-reuse-01' } });
+  assert.equal(reused.isError, true);
+  const sent = await lea.callTool({ name: 'send_reminders', arguments: { draft_id: preview.structuredContent.draft_id } });
+  assert.deepEqual(sent.structuredContent.sent.map((s) => s.invoiceId), ['INV-2026-121'], 'Martin & Co paid after the preview');
+  await lea.close();
+});

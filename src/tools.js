@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { USERS, visibleInvoices, overdue, daysLate } from './data.js';
 
 const DRAFT_TTL_MS = 10 * 60000;
+const MAX_DRAFTS = 20;
 const money = (n) => `$${n.toLocaleString('en-US')}`;
 
 function ok(text, structuredContent) {
@@ -67,6 +68,9 @@ export function registerTools(server, store) {
     let targets = overdue(visibleInvoices(store, user));
     if (invoice_ids?.length) targets = targets.filter((inv) => invoice_ids.includes(inv.id));
     if (!targets.length) return ok('Nothing to send: no overdue unpaid invoices match.', { draft_id: null, reminders: [] });
+    // Drop expired previews and keep at most MAX_DRAFTS, so a loop of previews cannot fill memory.
+    for (const [id, d] of store.reminderDrafts) if (Date.now() - d.createdAt > DRAFT_TTL_MS) store.reminderDrafts.delete(id);
+    while (store.reminderDrafts.size >= MAX_DRAFTS) store.reminderDrafts.delete(store.reminderDrafts.keys().next().value);
     const draftId = randomUUID();
     store.reminderDrafts.set(draftId, { userId: user.id, invoiceIds: targets.map((t) => t.id), createdAt: Date.now() });
     const reminders = targets.map((inv) => ({
@@ -94,8 +98,10 @@ export function registerTools(server, store) {
     }
     store.reminderDrafts.delete(draft_id); // single use: a retry cannot send twice
     const sentAt = new Date().toISOString();
-    const sent = draft.invoiceIds.map((id) => {
-      const inv = store.invoices.find((i) => i.id === id);
+    // An invoice paid since the preview is skipped: nobody gets chased for money they already sent.
+    const stillDue = draft.invoiceIds.map((id) => store.invoices.find((i) => i.id === id)).filter((inv) => inv.status === 'unpaid');
+    const sent = stillDue.map((inv) => {
+      const id = inv.id;
       const rec = { invoiceId: id, to: inv.email, sentAt, by: user.id };
       store.sentReminders.push(rec);
       return rec;
@@ -118,6 +124,7 @@ export function registerTools(server, store) {
     const key = `${user.id}:${request_id}`;
     const earlier = store.payments.get(key);
     if (earlier) {
+      if (earlier.invoiceId !== invoice_id) return refuse(`request_id ${request_id} was already used for ${earlier.invoiceId}. Use a new request_id for a different payment.`);
       return ok(`Already recorded at ${earlier.recordedAt} (receipt ${earlier.receipt}). Nothing recorded again.`, { ...earlier, duplicate: true });
     }
     const inv = visibleInvoices(store, user).find((i) => i.id === invoice_id);

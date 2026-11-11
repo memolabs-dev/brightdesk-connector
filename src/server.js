@@ -39,6 +39,10 @@ export function createApp({ publicUrl }) {
     resourceServerUrl: mcpUrl,
     scopesSupported: ['brightdesk'],
     resourceName: 'Brightdesk (demo)',
+    // The SDK limits per IP, and Claude's and ChatGPT's servers share outgoing IPs, so all
+    // prospects would share the defaults (20 registrations an hour). Raised, still bounded.
+    clientRegistrationOptions: { rateLimit: { windowMs: 60 * 60000, max: 200 } },
+    tokenOptions: { rateLimit: { windowMs: 15 * 60000, max: 500 } },
   }));
 
   // The sign-in page posts here; the person chooses their own account.

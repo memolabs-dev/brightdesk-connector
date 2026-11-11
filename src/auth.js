@@ -3,24 +3,49 @@
 // themselves, and every token is tied to that person, so tools act with their permissions only.
 // Demo limits: tokens live in memory, and the sign-in page offers two sample accounts, no passwords.
 import { randomUUID } from 'node:crypto';
-import { InvalidRequestError, InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidGrantError, InvalidTokenError, InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { USERS } from './data.js';
 
 const ACCESS_TTL_S = 3600;
 const CODE_TTL_MS = 5 * 60000;
 const MAX_ENTRIES = 2000; // the demo keeps everything in memory, so every map is capped
+const MAX_CLIENTS = 300;
 
 // Insert into a Map and drop the oldest entries beyond the cap.
-function capSet(map, key, value) {
+function capSet(map, key, value, cap = MAX_ENTRIES) {
   map.set(key, value);
-  while (map.size > MAX_ENTRIES) map.delete(map.keys().next().value);
+  while (map.size > cap) map.delete(map.keys().next().value);
+}
+
+// Only the assistants' own callbacks, and loopback for local tools (MCP Inspector, Claude Code).
+// Anything else would turn this domain into an open redirector.
+// Claude: support.claude.com/en/articles/11175166. ChatGPT: developers.openai.com/plugins/build/auth.
+const EXACT_REDIRECTS = new Set([
+  'https://claude.ai/api/mcp/auth_callback',
+  'https://claude.com/api/mcp/auth_callback',
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+]);
+function allowedRedirect(uri) {
+  if (EXACT_REDIRECTS.has(uri)) return true;
+  let u;
+  try { u = new URL(uri); } catch { return false; }
+  if (u.protocol === 'https:' && u.hostname === 'chatgpt.com' && /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(u.pathname) && !u.search) return true;
+  return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
 }
 
 class ClientsStore {
   constructor() { this.clients = new Map(); }
   async getClient(id) { return this.clients.get(id); }
   // Dynamic client registration: what Claude calls "Register automatically".
-  async registerClient(client) { capSet(this.clients, client.client_id, client); return client; }
+  async registerClient(client) {
+    const uris = client.redirect_uris || [];
+    if (!uris.length || uris.length > 5 || !uris.every(allowedRedirect)) {
+      throw new InvalidClientMetadataError('redirect_uris must be the ChatGPT or Claude callback, or a loopback address');
+    }
+    const kept = { ...client, client_name: client.client_name ? String(client.client_name).slice(0, 100) : undefined };
+    capSet(this.clients, kept.client_id, kept, MAX_CLIENTS);
+    return kept;
+  }
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -37,7 +62,7 @@ export class BrightdeskAuthProvider {
 
   // Step 1: the assistant sends the person here. We show the Brightdesk sign-in page.
   async authorize(client, params, res) {
-    if (!client.redirect_uris.includes(params.redirectUri)) throw new InvalidRequestError('Unregistered redirect_uri');
+    // The SDK has already matched redirect_uri against the registered ones (loopback port relaxation included).
     const loginId = randomUUID();
     capSet(this.pending, loginId, { client, params, createdAt: Date.now() });
     res.status(200).type('html').send(loginPage(loginId, client.client_name));
