@@ -33,7 +33,7 @@ export function registerTools(server, store) {
       id: inv.id, client: inv.client, amount: inv.amount, due: inv.due, daysLate: daysLate(inv),
     }));
     const text = rows.length
-      ? `${rows.length} overdue invoice(s):\n` + rows.map((r) => `- ${r.id} ${r.client}: ${money(r.amount)}, ${r.daysLate} days late`).join('\n')
+      ? `${rows.length} overdue invoice(s):\n` + rows.map((r) => `- ${r.id} ${r.client}: ${money(r.amount)}, due ${r.due}, ${r.daysLate} days late`).join('\n')
       : 'No overdue invoices on your projects.';
     return ok(text, { invoices: rows });
   });
