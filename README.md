@@ -2,7 +2,7 @@
 
 A working MCP connector for Brightdesk, a made-up invoicing product. It shows how a SaaS can let its customers use the product from ChatGPT and Claude without leaking data or acting twice.
 
-All data is sample data held in memory. Restarting the server resets it.
+Live demo: `https://brightdesk.memolabs.dev/mcp`. All data is sample data held in memory, one fresh copy per connection. Restarting the server resets it.
 
 ## What it shows
 
@@ -44,6 +44,6 @@ This is a demo, not a product:
 - the sign-in page has no passwords;
 - reminder emails are logged, not sent.
 
-The tests in `test/` run the full sign-in and every guardrail through the official MCP client.
+The tests in `test/` run the full sign-in and every guardrail through the official MCP client. `node test/live-check.mjs <url>` runs the same checks against a deployed server.
 
 Built with `@modelcontextprotocol/sdk` 1.32.2, Express 5.3 and Zod 4.6.
