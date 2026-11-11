@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Demo MCP connector for a made-up invoicing product, usable from ChatGPT and Claude",
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "LOG_REQUESTS=0 node --test test/*.test.js",
     "start": "node src/server.js"
   },
   "license": "MIT",

@@ -32,6 +32,15 @@ export function createApp({ publicUrl, key }) {
   const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts: [base.hostname, 'localhost', '127.0.0.1'] });
   app.set('trust proxy', 1);
 
+  // One line per request (no tokens, no bodies): enough to see how an assistant walks the flow.
+  if (process.env.LOG_REQUESTS !== '0') {
+    app.use((req, res, next) => {
+      const t = Date.now();
+      res.on('finish', () => console.log(`${req.method} ${req.path} ${res.statusCode} ${Date.now() - t}ms`));
+      next();
+    });
+  }
+
   // OAuth: /authorize, /token, /register, /revoke and both .well-known metadata documents.
   app.use(mcpAuthRouter({
     provider,
